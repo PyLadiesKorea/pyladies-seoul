@@ -13,11 +13,11 @@ Social Share Buttons Component
 {% endcomment %}
 
 {% if not platforms %}
-    {% with platforms="twitter,facebook,linkedin"|split:"," %}
+    {% with platforms="twitter,facebook,linkedin" %}
 {% endif %}
 
 <div class="social-share-buttons {{ class|default:'' }}">
-    {% if "twitter" in platforms %}
+    {% if "twitter" in platforms or "twitter,facebook,linkedin" in platforms %}
         <a href="https://twitter.com/intent/tweet?url={{ url|urlencode }}&text={{ title|urlencode }}" 
            class="btn btn-outline-primary btn-{{ size|default:'sm' }}" 
            target="_blank" 
@@ -28,7 +28,7 @@ Social Share Buttons Component
         </a>
     {% endif %}
     
-    {% if "facebook" in platforms %}
+    {% if "facebook" in platforms or "twitter,facebook,linkedin" in platforms %}
         <a href="https://www.facebook.com/sharer/sharer.php?u={{ url|urlencode }}" 
            class="btn btn-outline-primary btn-{{ size|default:'sm' }}" 
            target="_blank" 

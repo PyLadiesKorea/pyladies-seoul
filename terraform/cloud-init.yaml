@@ -1,0 +1,97 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+
+packages:
+  - curl
+  - git
+  - docker.io
+  - docker-compose
+  - unzip
+
+groups:
+  - docker
+
+users:
+  - default
+  - name: ubuntu
+    groups: docker
+    shell: /bin/bash
+    sudo: ['ALL=(ALL) NOPASSWD:ALL']
+
+runcmd:
+  # Docker 서비스 시작 및 활성화
+  - systemctl start docker
+  - systemctl enable docker
+  - usermod -aG docker ubuntu
+
+  # 애플리케이션 디렉토리 생성
+  - mkdir -p /opt/pyladies-seoul
+  - cd /opt/pyladies-seoul
+
+  # Docker Compose 파일 생성
+  - echo "${docker_compose_content}" | base64 -d > docker-compose.yml
+
+  # 환경 변수 파일 생성 (placeholder)
+  - |
+    cat > .env << EOF
+    SECRET_KEY=change-this-in-production
+    DEBUG=False
+    ALLOWED_HOSTS=*
+    CSRF_TRUSTED_ORIGINS=https://your-domain.com
+    DOCKER_ENV=true
+    EOF
+
+  # 애플리케이션 소유권 변경
+  - chown -R ubuntu:ubuntu /opt/pyladies-seoul
+
+  # 방화벽 설정
+  - ufw allow 22/tcp
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  - ufw --force enable
+
+write_files:
+  - path: /opt/pyladies-seoul/deploy.sh
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -e
+      
+      echo "Starting deployment..."
+      cd /opt/pyladies-seoul
+      
+      # 최신 이미지 pull
+      docker-compose pull
+      
+      # 컨테이너 재시작
+      docker-compose down
+      docker-compose up -d
+      
+      # 헬스 체크
+      sleep 30
+      if curl -f http://localhost:80/health/ 2>/dev/null; then
+        echo "Deployment successful!"
+      else
+        echo "Deployment failed - health check failed"
+        exit 1
+      fi
+
+  - path: /etc/systemd/system/pyladies-deploy.service
+    content: |
+      [Unit]
+      Description=PyLadies Seoul Deployment Service
+      After=docker.service
+      Requires=docker.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/opt/pyladies-seoul/deploy.sh
+      User=ubuntu
+      Group=docker
+      WorkingDirectory=/opt/pyladies-seoul
+
+      [Install]
+      WantedBy=multi-user.target
+
+final_message: "PyLadies Seoul server setup complete!"

@@ -9,6 +9,7 @@ from .base import *  # noqa
 # Configure Logfire APM
 try:
     from config.logfire_config import configure_logfire
+
     configure_logfire()
 except ImportError:
     print("⚠️  Logfire not available, skipping APM configuration")
@@ -61,6 +62,9 @@ if REDIS_URL:
         }
     }
 
+# Use database session backend for development
+SESSION_ENGINE = "django.contrib.sessions.backends.db"
+
 # Disable compression in development
 COMPRESS_ENABLED = False
 COMPRESS_OFFLINE = False
@@ -81,7 +85,7 @@ if "django_extensions" in INSTALLED_APPS:
     # Shell Plus configuration
     SHELL_PLUS = "ipython"
     SHELL_PLUS_PRINT_SQL = True
-    
+
     # Runserver Plus configuration
     RUNSERVER_PLUS_EXTRA_FILES = [
         BASE_DIR / "static",
@@ -93,14 +97,15 @@ if DEBUG and "debug_toolbar" in INSTALLED_APPS:
     debug_middleware = "debug_toolbar.middleware.DebugToolbarMiddleware"
     if debug_middleware not in MIDDLEWARE:
         MIDDLEWARE = [debug_middleware] + MIDDLEWARE
-    
+
     INTERNAL_IPS = [
         "127.0.0.1",
         "localhost",
     ]
-    
+
     # Docker support
     import socket
+
     hostname, _, ips = socket.gethostbyname_ex(socket.gethostname())
     INTERNAL_IPS += [".".join(ip.split(".")[:-1] + ["1"]) for ip in ips]
 

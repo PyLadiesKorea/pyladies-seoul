@@ -1,0 +1,249 @@
+name: Deploy to Oracle Cloud
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v3
+
+    - name: Install dependencies
+      run: uv sync
+
+    - name: Run tests
+      run: |
+        uv run python manage.py test
+        
+    - name: Run linting
+      run: |
+        uv run ruff check .
+        uv run ruff format --check .
+
+    - name: Type checking
+      run: uv run mypy .
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Log in to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=sha,prefix={{branch}}-
+          type=raw,value=latest,enable={{is_default_branch}}
+
+    - name: Build and push Docker image
+      id: build
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        file: ./Dockerfile.prod
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Output image
+      id: image
+      run: |
+        echo "image=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" >> $GITHUB_OUTPUT
+
+  deploy:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: 1.6.0
+
+    - name: Setup OCI CLI
+      uses: oracle-actions/configure-oci-cli@v1.1
+      with:
+        user: ${{ secrets.OCI_USER_OCID }}
+        tenancy: ${{ secrets.OCI_TENANCY_OCID }}
+        region: ${{ secrets.OCI_REGION }}
+        api-key: ${{ secrets.OCI_API_KEY }}
+
+    - name: Create OCI private key file
+      run: |
+        echo "${{ secrets.OCI_PRIVATE_KEY }}" > /tmp/oci_private_key.pem
+        chmod 600 /tmp/oci_private_key.pem
+
+    - name: Terraform Init
+      working-directory: ./terraform
+      run: terraform init
+
+    - name: Terraform Plan
+      working-directory: ./terraform
+      env:
+        TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+        TF_VAR_user_ocid: ${{ secrets.OCI_USER_OCID }}
+        TF_VAR_fingerprint: ${{ secrets.OCI_FINGERPRINT }}
+        TF_VAR_region: ${{ secrets.OCI_REGION }}
+        TF_VAR_compartment_id: ${{ secrets.OCI_COMPARTMENT_ID }}
+        TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+        TF_VAR_app_domain: ${{ secrets.APP_DOMAIN }}
+      run: terraform plan
+
+    - name: Terraform Apply
+      working-directory: ./terraform
+      env:
+        TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+        TF_VAR_user_ocid: ${{ secrets.OCI_USER_OCID }}
+        TF_VAR_fingerprint: ${{ secrets.OCI_FINGERPRINT }}
+        TF_VAR_region: ${{ secrets.OCI_REGION }}
+        TF_VAR_compartment_id: ${{ secrets.OCI_COMPARTMENT_ID }}
+        TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+        TF_VAR_app_domain: ${{ secrets.APP_DOMAIN }}
+      run: terraform apply -auto-approve
+
+    - name: Get instance IP
+      working-directory: ./terraform
+      id: instance_ip
+      run: |
+        INSTANCE_IP=$(terraform output -raw instance_public_ip)
+        echo "ip=$INSTANCE_IP" >> $GITHUB_OUTPUT
+
+    - name: Wait for instance to be ready
+      run: |
+        echo "Waiting for instance to be ready..."
+        for i in {1..30}; do
+          if ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/ssh_private_key ubuntu@${{ steps.instance_ip.outputs.ip }} "echo 'Instance is ready'"; then
+            break
+          fi
+          echo "Attempt $i failed, retrying in 10 seconds..."
+          sleep 10
+        done
+
+    - name: Create SSH private key
+      run: |
+        echo "${{ secrets.SSH_PRIVATE_KEY }}" > /tmp/ssh_private_key
+        chmod 600 /tmp/ssh_private_key
+
+    - name: Deploy application
+      run: |
+        # Docker 이미지 정보를 서버에 전달
+        ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/ssh_private_key ubuntu@${{ steps.instance_ip.outputs.ip }} "
+          cd /opt/pyladies-seoul
+          
+          # 환경변수 업데이트
+          cat > .env << EOF
+        SECRET_KEY=${{ secrets.DJANGO_SECRET_KEY }}
+        DEBUG=False
+        ALLOWED_HOSTS=${{ secrets.APP_DOMAIN }},localhost,127.0.0.1,${{ steps.instance_ip.outputs.ip }}
+        CSRF_TRUSTED_ORIGINS=https://${{ secrets.APP_DOMAIN }},http://localhost,http://127.0.0.1,http://${{ steps.instance_ip.outputs.ip }}
+        DOCKER_ENV=true
+        GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}
+        REGISTRY=${{ env.REGISTRY }}
+        IMAGE_NAME=${{ env.IMAGE_NAME }}
+        EOF
+          
+          # Docker Compose 파일 업데이트
+          cat > docker-compose.yml << 'EOF'
+        version: '3.8'
+        services:
+          web:
+            image: ${{ needs.build.outputs.image }}
+            ports:
+              - '80:8000'
+            environment:
+              - SECRET_KEY=\${SECRET_KEY}
+              - DEBUG=\${DEBUG}
+              - ALLOWED_HOSTS=\${ALLOWED_HOSTS}
+              - CSRF_TRUSTED_ORIGINS=\${CSRF_TRUSTED_ORIGINS}
+              - DOCKER_ENV=\${DOCKER_ENV}
+            volumes:
+              - media_volume:/app/media
+              - static_volume:/app/staticfiles
+            restart: unless-stopped
+
+        volumes:
+          media_volume:
+          static_volume:
+        EOF
+          
+          # Docker 로그인
+          echo '${{ secrets.GITHUB_TOKEN }}' | docker login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin
+          
+          # 배포 실행
+          /opt/pyladies-seoul/deploy.sh
+        "
+
+    - name: Health check
+      run: |
+        echo "Performing health check..."
+        for i in {1..10}; do
+          if curl -f http://${{ steps.instance_ip.outputs.ip }}/; then
+            echo "✅ Application is healthy!"
+            break
+          fi
+          echo "Attempt $i failed, retrying in 10 seconds..."
+          sleep 10
+        done
+
+    - name: Cleanup
+      if: always()
+      run: |
+        rm -f /tmp/oci_private_key.pem
+        rm -f /tmp/ssh_private_key
+
+  notify:
+    needs: [deploy]
+    runs-on: ubuntu-latest
+    if: always()
+    
+    steps:
+    - name: Notify deployment status
+      run: |
+        if [[ "${{ needs.deploy.result }}" == "success" ]]; then
+          echo "🚀 Deployment to Oracle Cloud successful!"
+        else
+          echo "❌ Deployment to Oracle Cloud failed!"
+        fi

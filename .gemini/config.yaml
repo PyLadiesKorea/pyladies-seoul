@@ -1,0 +1,45 @@
+# Gemini CLI Configuration
+# Usage: gemini --config .gemini/config.yaml --prompt <prompt_name> "<your_input>"
+
+# API Configuration
+model: "gemini-pro"
+temperature: 0.7
+max_tokens: 4096
+top_p: 0.8
+top_k: 40
+
+# System Configuration
+system_prompt: "You are an expert software development assistant. Follow the user's instructions carefully and provide high-quality, actionable responses."
+
+# Prompt Templates
+prompts:
+  # Development & Implementation
+  implementation: ".gemini/prompts/implementation.md"
+  test_guide: ".gemini/prompts/test_guide.md"
+  task_breakdown: ".gemini/prompts/task_breakdown.md"
+  
+  # Architecture & Design
+  software_architect: ".gemini/prompts/software_architect.md"
+  architecture_design: ".gemini/prompts/architecture_design.md"
+  detailed_planning: ".gemini/prompts/detailed_planning.md"
+  
+  # Analysis & Research
+  problem_analysis: ".gemini/prompts/problem_analysis.md"
+  research: ".gemini/prompts/research.md"
+  programming_lead: ".gemini/prompts/programming_lead.md"
+  
+  # Utilities
+  citations: ".gemini/prompts/citations.md"
+
+# Default Settings
+defaults:
+  follow_tdd: true
+  include_tests: true
+  code_style: "PEP8"
+  documentation_level: "detailed"
+  
+# Output Formats
+output:
+  code_blocks: true
+  step_by_step: true
+  include_explanations: true 
